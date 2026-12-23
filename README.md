@@ -43,6 +43,7 @@ agar3000 requires **python** (>=v3.10, <=3.14.8) with compatible **opencv** and 
 ```bash
 conda create -n agar3000 python=3.14.8
 conda activate agar3000
+conda install pip
 ```
 
 ### CPU-mode:
