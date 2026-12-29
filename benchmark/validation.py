@@ -343,55 +343,12 @@ def sweep_thresholds(prediction: dict, truth: dict,
     return best_threshold, results[best_threshold], results
 
 
-def refine_threshold(prediction: dict, truth: dict,
-                     start: float, stop: float,
-                     coarse_step: float, fine_step: float,
-                     min: int, max: int) -> tuple:
-    """
-    Two-stage search for the score threshold with the lowest sMAPE.
-
-    Stage 1: coarse sweep over [start, stop] with coarse_step.
-    Stage 2: fine sweep over [best - coarse_step, best + coarse_step],
-             clipped to [start, stop], with fine_step.
-
-    prediction : output of load_scores()
-    truth    : output of load_counts()
-    min, max : inclusive integer limits applied to the ground-truth counts.
-
-    Returns (best_threshold, best_smape, results), where results holds
-    the thresholds of both stages with their sMAPE, sorted by threshold.
-    """
-    if fine_step >= coarse_step:
-        raise ValueError("'fine_step' must be smaller than 'coarse_step'.")
-
-    coarse = sweep_thresholds(prediction, truth, start, stop, coarse_step, min, max)
-    best = sorted(coarse, key=coarse.get)[0]
-
-    lo = best - coarse_step
-    if lo < start:
-        lo = start
-    hi = best + coarse_step
-    if hi > stop:
-        hi = stop
-
-    fine = sweep_thresholds(prediction, truth, lo, hi, fine_step, min, max)
-
-    results = dict(sorted({**coarse, **fine}.items()))
-    best = sorted(results, key=results.get)[0]
-    return best, results[best], results
-
-
-
-
-
-
         
 def save_smape(results: dict, path: str) -> None:
     """
     Saves sMAPE for every threshold as a csv.
 
-    results : {threshold: smape}, as returned by sweep_thresholds()
-              or refine_threshold().
+    results : {threshold: smape}, as returned by sweep_thresholds().
     path    : output csv file.
 
     Columns: threshold, smape. Rows are sorted by threshold.
@@ -454,91 +411,7 @@ def evaluate_thresholds (pred_path: str, truth_path: str,
 
 
 
-# %% OLD
 
-def evaluate_thresholds_old(pred_path: str, truth_path: str,
-                        start: float, stop: float, step: float,
-                        min: int, max: int,
-                        plot_path: str = None,
-                        key_type=str, has_header: bool = True) -> tuple:
-    """
-    Loads predictions and ground truth, sweeps score thresholds and prints
-    the best one.
-
-    pred_path  : COCO-format json with a score for every annotation.
-    truth_path : csv with image_id in the first column and count in the second.
-    min, max   : inclusive integer limits applied to the ground-truth counts.
-    key_type   : type applied to image_id in the csv (int or str).
-    has_header : skip the first csv row if True.
-
-    Returns (best_threshold, best_smape, results, pred, truth).
-    pred  : {sample name: count} at the best threshold.
-    truth : {sample name: count}, as loaded from the csv.
-    """
-    prediction = load_json(pred_path)
-    truth = load_csv(truth_path, key_type=key_type, has_header=has_header)
-
-    best_threshold, best_smape, results = sweep_thresholds(
-        prediction, truth, start, stop, step, min, max)
-
-    pred = count_above(prediction, best_threshold)
-
-    # One verbose call at the best threshold shows the matched-sample counts
-    smape(pred, truth, min, max)
-
-    print(f"Best threshold: {best_threshold}")
-    print(f"Best sMAPE: {best_smape:.2f}")
-
-    return best_threshold, best_smape, results, pred, truth
-
-def load_scores_csv(folder: str) -> dict:
-    """
-    Reads every detection csv in a folder (one csv per image, with a 'score'
-    column) and returns {file_name_without_extension: [(detection_id, score), ...]}.
-    detection_id is the row index within the file.
-    """
-    by_image = {}
-    for file in sorted(os.listdir(folder)):
-        if not file.lower().endswith(".csv"):
-            continue
-        name = file.rsplit(".", 1)[0]
-        with open(os.path.join(folder, file), newline="", encoding="utf-8") as f:
-            by_image[name] = [(i, float(row["score"]))
-                              for i, row in enumerate(csv.DictReader(f))]
-    return by_image
-
-def evaluate_thresholds_old2(pred_path: str, truth_path: str,
-                        start: float, stop: float, step: float,
-                        min: int, max: int,
-                        plot_path: str = None,
-                        key_type=str, has_header: bool = True) -> tuple:
-    """
-    Loads predictions and ground truth, sweeps score thresholds, prints the
-    best one and plots sMAPE against threshold.
-
-    pred_path  : COCO-format json with a score for every annotation.
-    truth_path : csv with image_id in the first column and count in the second.
-    min, max   : inclusive integer limits applied to the ground-truth counts.
-    plot_path  : if given, the plot is saved to this file instead of being shown.
-    key_type   : type applied to image_id in the csv (int or str).
-    has_header : skip the first csv row if True.
-
-    Returns (best_threshold, best_smape, results).
-    """
-    prediction = load_scores_csv(pred_path)
-    truth = load_csv(truth_path, key_type=key_type, has_header=has_header)
-
-    best_threshold, best_smape, results = sweep_thresholds(
-        prediction, truth, start, stop, step, min, max)
-
-    # One verbose call at the best threshold shows the matched-sample counts
-    smape(count_above(prediction, best_threshold), truth, min, max)
-
-    print(f"Best threshold: {best_threshold}")
-    print(f"Best sMAPE: {best_smape:.2f}")
-
-
-    return best_threshold, best_smape, results
 
 # %% CLI STANDALONE EXECUTION
 

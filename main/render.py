@@ -1,5 +1,6 @@
 # -*- coding: utf-8 -*-
 import os, csv
+import posixpath
 import cv2
 import numpy as np
 import json
@@ -213,8 +214,10 @@ def save_json(plate, output_folder, name=None, indent=2):
     coco = {
         "images": [{
             "id": image_id,
-            "file_name": os.path.basename(plate.image_path) if plate.image_path
-                         else f"{plate.sample_id}.jpg",
+            "file_name": posixpath.join(
+                             plate.rel_dir,
+                             os.path.basename(plate.image_path) if plate.image_path
+                             else f"{plate.sample_id}.jpg"),
             "width": int(img_w),
             "height": int(img_h),
             "crop_bbox": crop_bbox,
@@ -251,7 +254,7 @@ def save_json(plate, output_folder, name=None, indent=2):
 
 def merge_json(json_folder, output_path="prediction.json", indent=2, verbose=False):
     """
-    Combine every per-plate COCO JSON in a folder into a single dataset.
+    Combine every per-plate COCO JSON in a folder tree into a single dataset.
 
     Each per-plate file numbers its image as id 1 and its annotations from
     1, so ids are reassigned here: images get a running id in filename
@@ -285,11 +288,16 @@ def merge_json(json_folder, output_path="prediction.json", indent=2, verbose=Fal
     next_ann_id = 1
     skipped = []
 
-    for fname in sorted(os.listdir(json_folder)):
+    sources = []
+    for root, dirs, files in os.walk(json_folder):
+        dirs.sort()
+        sources.extend(os.path.join(root, f) for f in sorted(files))
+
+    for src in sources:
+        fname = os.path.relpath(src, json_folder)
         if not fname.lower().endswith(".json"):
             continue
 
-        src = os.path.join(json_folder, fname)
         if os.path.abspath(src) == out_abs:
             continue
 
@@ -388,11 +396,14 @@ def show_colonies(plate, output_folder, name=None, ext=".jpg",
     if show_plate and plate.crop_bbox is not None:
         px1, py1, px2, py2 = plate.crop_bbox
         cv2.rectangle(out, (px1, py1), (px2, py2), plate_color, thickness)
-        cv2.circle(out,
-                   ((px1 + px2) // 2, (py1 + py2) // 2),
-                   min(px2 - px1, py2 - py1) // 2,
-                   plate_color, thickness)
-
+    
+        # the longer side is the one least affected by clipping
+        r = max(px2 - px1, py2 - py1) // 2
+        # measure the centre from the side that was not clipped
+        cx = px2 - r if px1 == 0 else px1 + r
+        cy = py2 - r if py1 == 0 else py1 + r
+    
+        cv2.circle(out, (cx, cy), r, plate_color, thickness)
     # -- colonies ----------------------------------------------------------
     for t in plate.tiles.values():
         for col in t.colonies:

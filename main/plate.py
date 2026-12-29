@@ -10,211 +10,152 @@ import cv2
 import numpy as np
 
 
-
-MARGIN = 1.0
-
-
-# ----------------------------------------------------------------------
-# FLATTEN AND NORMALIZE
-# ----------------------------------------------------------------------
-
-def normalize_poly(img, order=1, method="subtract",
-                   reference_range=(0, 255), fit_size=512):
-    """
-    Correct uneven illumination by fitting a polynomial background.
-
-    The least-squares fit is performed on a small downsampled copy
-    (fit_size px on the short side), then the resulting polynomial is
-    evaluated directly on the full-resolution coordinate grid -- no large
-    design matrix is ever allocated at full resolution.
-
-    Parameters
-    ----------
-    img             : uint8 BGR or grayscale image.
-    order           : Polynomial degree. 1 = flat tilt, 2 = curved surface.
-    method          : "subtract" or "divide".
-    reference_range : (min, max) clipping window before rescaling to [0, 255].
-    fit_size        : Short-side resolution used for fitting (default 512).
-
-    Returns
-    -------
-    corrected : uint8 grayscale image at original resolution.
-    """
-    img_gray = (cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3
-                else img).astype(np.float32)
-    h, w = img_gray.shape
-
-    scale = fit_size / min(h, w)
-    small_w, small_h = max(1, int(w * scale)), max(1, int(h * scale))
-    small = cv2.resize(img_gray, (small_w, small_h), interpolation=cv2.INTER_AREA)
-
-    xs_n = np.linspace(0, 1, small_w, dtype=np.float32)
-    ys_n = np.linspace(0, 1, small_h, dtype=np.float32)
-    xs_n, ys_n = np.meshgrid(xs_n, ys_n)
-    xs_n, ys_n = xs_n.ravel(), ys_n.ravel()
-
-    ij = [(i, j) for i in range(order + 1) for j in range(order + 1 - i)]
-    G = np.column_stack([xs_n ** i * ys_n ** j for i, j in ij]).astype(np.float32)
-    m, _, _, _ = np.linalg.lstsq(G, small.ravel(), rcond=None)
-    del G, small, xs_n, ys_n
-
-    # -- Evaluate background via single matrix multiply --------------------
-    xf = np.linspace(0, 1, w, dtype=np.float32)
-    yf = np.linspace(0, 1, h, dtype=np.float32)
-
-    Gx = np.column_stack([xf ** i for i, j in ij]).astype(np.float32)
-    Gy = np.column_stack([yf ** j for i, j in ij]).astype(np.float32)
-    Gx_weighted = Gx * m.astype(np.float32)[np.newaxis, :]
-    background = Gy @ Gx_weighted.T
-    del Gx, Gy, Gx_weighted
-
-    if method == "subtract":
-        corrected = img_gray - background
-    elif method == "divide":
-        corrected = img_gray / (background + 1e-3)
-    else:
-        raise ValueError("method must be 'subtract' or 'divide'.")
-
-    del background, img_gray
-    lo, hi = reference_range
-    corrected = np.clip(corrected, lo, hi, out=corrected)
-    corrected = ((corrected - lo) / (hi - lo) * 255).astype(np.uint8)
-    return corrected
-
-
 # ----------------------------------------------------------------------
 # FIND PLATE
 # ----------------------------------------------------------------------
 
-def find_circle_mask(img, margin=MARGIN, detect_size=512):
+
+def find_circle_mask(img, margin=1, detect_size=256,
+                     tolerance=0.10, min_support=0.5):
     """
     Constraints exploited:
       - Plate diameter >= 2/3 of the image short side
-      - Plate is roughly centered (center within 25% of short side)
-      - Plate never partially outside the image
-
+      - Plate is roughly centred (centre within 25% of short side)
+      - Plate extends beyond the image by at most `tolerance` * radius
+ 
     Parameters
     ----------
-    img         : uint8 grayscale image.
+    img         : uint8 grayscale or BGR image.
     margin      : Radius scale factor.
-    detect_size : Short-side resolution for internal detection (default 512).
-
+    detect_size : Short-side resolution for internal detection.
+    tolerance   : Allowed overshoot beyond any border (0 <= tolerance < 1).
+    min_support : Minimum fraction of the visible circumference on edges.
+ 
     Returns
     -------
     plate_mask : uint8 mask, 255 inside the circle, at original resolution.
-    bbox       : (x1, y1, x2, y2) bounding box at original resolution.
+    bbox       : (x1, y1, x2, y2), clipped to the image.
     """
+    
+    if not 0 <= tolerance < 1:
+        raise ValueError("tolerance must be in [0, 1).")
+ 
     h, w = img.shape[:2]
-
-    # -- 1. Ensure grayscale ----------------------------------------------
-    gray_full = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if len(img.shape) == 3 else img
-
-    # -- 2. Downsample for speed ------------------------------------------
+    gray = cv2.cvtColor(img, cv2.COLOR_BGR2GRAY) if img.ndim == 3 else img
+ 
     scale = detect_size / min(h, w)
-    small_w = int(w * scale)
-    small_h = int(h * scale)
-    gray_small = cv2.resize(gray_full, (small_w, small_h),
-                            interpolation=cv2.INTER_AREA)
-
-    # -- 3. CLAHE + blur + auto-Canny edges -------------------------------
-    clahe = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4))
-    enhanced = clahe.apply(gray_small)
+    small = cv2.resize(gray, (int(w * scale), int(h * scale)),
+                       interpolation=cv2.INTER_AREA)
+    sh, sw = small.shape
+    short_side = min(sh, sw)
+ 
+    enhanced = cv2.createCLAHE(clipLimit=3.0, tileGridSize=(4, 4)).apply(small)
     blurred = cv2.GaussianBlur(enhanced, (5, 5), 1)
-
     med = float(np.median(blurred))
-    lo, hi = max(0.0, 0.5 * med), min(255.0, 1.5 * med)
-    edges = cv2.Canny(blurred, lo, hi)
+    edges = cv2.Canny(blurred, 0.5 * med, min(255.0, 1.5 * med))
+    edges = cv2.dilate(edges, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3)))
+ 
+    r_min = int(short_side * 0.33)
+    r_max = int(np.ceil(short_side * 0.5 / (1 - tolerance)))
+ 
+    # Hough is used only to propose centres
+    circles = cv2.HoughCircles(edges, cv2.HOUGH_GRADIENT, dp=1.0,
+                               minDist=short_side * 0.02, param1=200, param2=8,
+                               minRadius=r_min, maxRadius=r_max)
+    centres = set()
+    if circles is not None:
+        near = [(x, y) for x, y, _ in circles.reshape(-1, 3)
+                if np.hypot(x - sw / 2, y - sh / 2) <= short_side * 0.25]
+        offsets = range(-3, 4, 2) # !!!!!(-3, 4)!!!!!!
+        centres = {(round(float(x)) + i, round(float(y)) + j)
+                   for x, y in near[:10] for i in offsets for j in offsets}
+ 
+    angles = np.linspace(0, 2 * np.pi, 180, endpoint=False) #!!!!!360!!!!!
+    cos, sin = np.cos(angles), np.sin(angles)
+    radii = np.arange(r_min, r_max + 1)
+    
+    candidates = []  # list of (x, y, r, support, eff_support)
 
-    k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (3, 3))
-    edges = cv2.dilate(edges, k, iterations=1)
+    for x, y in sorted(centres):
+        overshoot = np.maximum.reduce(
+            [radii - x, radii - y, x + radii - sw, y + radii - sh, 0 * radii]
+        ) / radii
+        rr = radii[overshoot <= tolerance]
+        if not rr.size:
+            continue
 
-    short_side        = min(small_h, small_w)
-    img_cx            = small_w / 2.0
-    img_cy            = small_h / 2.0
-    max_center_offset = short_side * 0.25
-    r_min             = int(short_side * 0.33)
-    r_max             = int(short_side * 0.50)
+        px = np.rint(x + rr[:, None] * cos).astype(int)
+        py = np.rint(y + rr[:, None] * sin).astype(int)
+        inside = (px >= 0) & (px < sw) & (py >= 0) & (py < sh)
+        inside_cnt = inside.sum(1)
 
-    def _best_hough(p2):
-        circles = cv2.HoughCircles(
-            edges,
-            cv2.HOUGH_GRADIENT,
-            dp=1.0,
-            minDist=short_side * 0.5,
-            param1=200,
-            param2=p2,
-            minRadius=r_min,
-            maxRadius=r_max,
-        )
-        if circles is None:
-            return None
-        circles = np.round(circles[0]).astype(int)
-        candidates = [
-            c for c in circles
-            if np.hypot(c[0] - img_cx, c[1] - img_cy) <= max_center_offset
-        ]
-        return max(candidates, key=lambda c: c[2]) if candidates else None
+        hit = np.zeros(px.shape, bool)
+        hit[inside] = edges[py[inside], px[inside]] > 0
+        support = hit.sum(1) / np.maximum(inside_cnt, 1)
 
-    # -- 4a. Hough with progressive thresholds ----------------------------
-    result = None
-    for p2 in (20, 12, 8):
-        result = _best_hough(p2)
-        if result is not None:
-            break
+        # Penalize circles that push a large fraction of their circumference off-screen
+        inside_frac = inside_cnt / len(angles)
+        eff_support = support * np.sqrt(inside_frac)
 
-    if result is not None:
-        scx, scy, sr = result
+        ok = np.flatnonzero(support >= min_support)
+        if not ok.size:
+            continue
+
+        # Keep the outermost well-supported ring for this center
+        ring = ok[rr[ok] >= rr[ok[-1]] - 3]
+        i = ring[np.argmax(eff_support[ring])]
+        candidates.append((x, y, int(rr[i]), float(support[i]), float(eff_support[i])))
+
+    best = None
+    if candidates:
+        # Global filter: only allow candidates close to the highest observed eff_support,
+        # then take the outermost among those
+        max_eff = max(c[4] for c in candidates)
+        strong = [c for c in candidates if c[4] >= 0.92 * max_eff]
+        best = max(strong, key=lambda c: (c[2], c[4]))  # largest radius, then best support
+
+    if best is not None:
+        scx, scy, sr = best[:3]
     else:
-        # -- 4b. Fallback: Otsu + largest contour -------------------------
+        # Fallback: Otsu + largest contour (tolerance is not enforced here)
         _, binary = cv2.threshold(enhanced, 0, 255,
                                   cv2.THRESH_BINARY + cv2.THRESH_OTSU)
-        morph_k = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
-        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, binary, morph_k)
+        kernel = cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9))
+        binary = cv2.morphologyEx(binary, cv2.MORPH_CLOSE, kernel)
         contours, _ = cv2.findContours(binary, cv2.RETR_EXTERNAL,
                                        cv2.CHAIN_APPROX_SIMPLE)
         if not contours:
-            raise RuntimeError(
-                "Circle detection failed (no contours found). "
-                "Check image quality or adjust margin."
-            )
-        largest = max(contours, key=cv2.contourArea)
-        (scx, scy), sr = cv2.minEnclosingCircle(largest)
-        scx, scy, sr = int(scx), int(scy), int(sr)
-
-    # -- 5. Scale back to full resolution ---------------------------------
-    cx = int(scx / scale)
-    cy = int(scy / scale)
-    r  = int((sr / scale) * margin)
-
-    center = (cx, cy)
+            raise RuntimeError("Circle detection failed (no contours found).")
+        (scx, scy), sr = cv2.minEnclosingCircle(max(contours, key=cv2.contourArea))
+ 
+    cx, cy = int(scx / scale), int(scy / scale)
+    r = int(sr / scale * margin)
     plate_mask = np.zeros((h, w), dtype=np.uint8)
-    cv2.circle(plate_mask, center, r, 255, -1)
-
-    x1 = max(cx - r, 0)
-    y1 = max(cy - r, 0)
-    x2 = min(cx + r, w)
-    y2 = min(cy + r, h)
-    bbox = (x1, y1, x2, y2)
-
+    cv2.circle(plate_mask, (cx, cy), r, 255, -1)
+    bbox = (max(cx - r, 0), max(cy - r, 0), min(cx + r, w), min(cy + r, h))
+    
+    
     return plate_mask, bbox
+
 
 
 def apply_circular_mask(target_img, mask, bbox, apply_mask: bool = True):
     """
-    Crops target_img to the bounding box. Always returns (cropped_img, cropped_mask).
+    Crop target_img to the bounding box; return (cropped_img, cropped_mask).
 
-    apply_mask=True  : zero-out outside the circle mask, then crop.
-    apply_mask=False : crop only; the image is not masked.
+    apply_mask=True  : set pixels outside the circle to black.
+    apply_mask=False : crop only.
     """
     x1, y1, x2, y2 = bbox
 
-    if apply_mask:
-        target_img = cv2.bitwise_and(target_img, target_img, mask=mask)
-
     cropped_img = target_img[y1:y2, x1:x2]
     cropped_mask = mask[y1:y2, x1:x2] if mask is not None else None
-    return cropped_img, cropped_mask
 
+    if apply_mask and cropped_mask is not None:
+        cropped_img = cv2.bitwise_and(cropped_img, cropped_img,
+                                      mask=cropped_mask)
+
+    return cropped_img, cropped_mask
 
 # ----------------------------------------------------------------------
 # PROCESS IMAGE (PIPELINE)
@@ -224,7 +165,7 @@ def apply_circular_mask(target_img, mask, bbox, apply_mask: bool = True):
 # process_plate
 # ----------------------------------------------------------------------
 
-def process_plate(image, gradient_power=1, margin=None, detect_size=256):
+def process_plate(image, margin=None, detect_size=256):
     """
     Normalise illumination, detect the petri-dish circle, and crop to it.
 
@@ -246,17 +187,12 @@ def process_plate(image, gradient_power=1, margin=None, detect_size=256):
     if margin is None:
         margin = MARGIN
 
-    # -- Normalise illumination -------------------------------------------
-    corrected = normalize_poly(
-        image,
-        order=gradient_power,
-        method="subtract",
-        reference_range=(0, 255),
-    )
+
+
 
     # -- Detect circle and crop -------------------------------------------
     plate_mask, crop_bbox = find_circle_mask(
-        corrected,
+        image,
         margin=margin,
         detect_size=detect_size,
     )
@@ -264,6 +200,5 @@ def process_plate(image, gradient_power=1, margin=None, detect_size=256):
     cropped, _ = apply_circular_mask(image, plate_mask, crop_bbox)
 
     # -- Free full-resolution intermediates -------------------------------
-    del corrected, plate_mask
-
+    del plate_mask
     return cropped, crop_bbox

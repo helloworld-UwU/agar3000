@@ -25,9 +25,11 @@ class Plate:
     sample_id: str
     tiles: dict[tuple[int, int], Tile] = field(default_factory=dict)
     image_path: str | None = None
+    rel_dir: str = ""     # folder relative to the input root ("/" separated)
     image: np.ndarray | None = None          # full-res BGR, from cv2.imread
     crop_bbox: tuple[int, int, int, int] | None = None   # (x1, y1, x2, y2)
     cropped: np.ndarray | None = None        # working image for tiling
+
 
     @property
     def colonies(self):
