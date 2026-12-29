@@ -11,6 +11,7 @@ Take a photo with your smartphone and let agar3000 prove you wrong.
 - No fine-tuning  or supervision required. Just an input path with your images and an output path for the results
 - It can analyse up to 20 images per minute in CPU-only mode and up to 65 with GPU acceleration.
 
+<img src="fig/samples.png"/>
 
 ## Requirements
 <details>
@@ -42,6 +43,7 @@ agar3000 requires **python** (>=v3.10, <=3.14.8) with compatible **opencv** and 
 ```bash
 conda create -n agar3000 python=3.14.8
 conda activate agar3000
+conda install pip
 ```
 
 ### CPU-mode:
@@ -80,7 +82,7 @@ For other versions of CUDA and ROCm see corresponding compatibility tables:
 ## Workflow
 
 ```bash
-python agar3000.py input_path output_path [-t] [-b] [-h] [--no-crop] [--extra] 
+python agar3000.py input_path output_path [-t] [-b] [-h] [--no-crop] [--extra] [--validation]
 ```
 
 #### Main arguments:
@@ -90,10 +92,10 @@ python agar3000.py input_path output_path [-t] [-b] [-h] [--no-crop] [--extra]
 
 #### Optional flags:
 
-* `-t`: trans-illumination mode. Uses a different model trained to detect colonies on trans-illuminated plates (see images 2 and 3 in the examples below).
+* `-t`: trans-illumination mode. Uses a different model trained to detect colonies on trans-illuminated plates.
 * `-b`: increases inference speed with a marginal change in counting precision. 
-* `--no-crop`: skips image cropping. Useful if cropping fails or the plates are not circular.
-* `--extra`: renders intermediate processing stages as images and tables (cropping/tiling geometry, tiles before and after deduplication, joined image before filtering). Significantly slows down inference. Recommended only for testing
+* `--no-crop`: skips image plate detection. Useful if plate detection fails or the plates are not circular.
+* `--extra`: renders intermediate processing stages as images and tables (cropping/tiling geometry, tiles before and after deduplication, joined image before filtering). **Significantly slows down inference!** Recommended only for testing
 * `--validation`: benchmarks agar3000 against ground-truth data. Requires the path to a CSV file with the ground truth. See [Validation mode](#validation-mode) for details.
 
 #### Results:
@@ -139,7 +141,7 @@ All other files are the same as in normal mode, but contain results obtained aft
 
 </details>
 
-<img src="fig/samples.png"/>
+
 
 ## Pipeline (TBD)
 
@@ -192,13 +194,13 @@ No. In our tests, hyper-threading slowed down inference. We recommend disabling 
 
 ## References
 
-The models were trained on HPC using [MMDetection](https://github.com/open-mmlab/mmdetection) and the AGAR dataset introduced in:
+The models were trained using [MMDetection](https://github.com/open-mmlab/mmdetection) and the AGAR dataset introduced in:
 
 Majchrowska, S., Pawłowski, J., Guła, G., Bonus, T., Hanas, A., Loch, A., Pawlak, A., Roszkowiak, J., Golan, T., & Drulis-Kawa, Z. (2025). **Assessing microbial colony counting: A deep learning approach with the AGAR image dataset**. *Neurocomputing*, 630. [10.1016/j.neucom.2025.129654](https://doi.org/10.1016/j.neucom.2025.129654)
 
 Dataset source: https://agar.neurosys.com/
 
-Computational workloads were executed using the [LEO5 high-performance computing infrastructure at the University of Innsbruck](https://www.uibk.ac.at/en/zid/systeme/hpc-systeme/leo5/)
+Training were executed using the [LEO5 high-performance computing infrastructure at the University of Innsbruck](https://www.uibk.ac.at/en/zid/systeme/hpc-systeme/leo5/)
 
 Special thanks to @dedovskaya for sharing the model used during the early development: https://github.com/dedovskaya/CFUCounter
 
