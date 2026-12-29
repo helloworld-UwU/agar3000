@@ -184,8 +184,6 @@ def process_plate(image, margin=None, detect_size=256):
     if image is None:
         raise ValueError("No image provided.")
 
-    if margin is None:
-        margin = MARGIN
 
 
 
